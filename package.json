@@ -1,0 +1,62 @@
+{
+  "name": "@corpbook/cli",
+  "version": "0.1.0",
+  "description": "Command-line client for Corpbook, corporate records and compliance for Canadian companies. For people and AI agents.",
+  "keywords": [
+    "corpbook",
+    "cli",
+    "corporate-records",
+    "minute-book",
+    "compliance",
+    "canada",
+    "agents"
+  ],
+  "homepage": "https://corpbook.ca",
+  "bugs": {
+    "url": "https://github.com/cordillera-labs/corpbook-cli/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cordillera-labs/corpbook-cli.git"
+  },
+  "license": "Apache-2.0",
+  "author": "Cordillera Labs Ltd.",
+  "type": "module",
+  "bin": {
+    "corpbook": "./dist/index.cjs"
+  },
+  "files": [
+    "dist/index.cjs",
+    "dist/THIRD_PARTY_NOTICES.txt",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "pnpm run typecheck && node scripts/build-bundle.mjs",
+    "build:deb": "node scripts/build-deb.mjs",
+    "compile:bun": "node scripts/compile-bun.mjs",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.cjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "pnpm run build"
+  },
+  "devDependencies": {
+    "@corpbook/contracts": "workspace:*",
+    "@types/node": "^22.10.0",
+    "commander": "^12.1.0",
+    "esbuild": "catalog:",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.7",
+    "vitest": "^4.1.12",
+    "zod": "catalog:"
+  },
+  "packageManager": "pnpm@11.2.2"
+}

@@ -1,0 +1,194 @@
+# Releases the version that package.json names. Start it from the Actions tab, on
+# the version's own branch: `releases/v1.2.3` releases 1.2.3 and makes the tag v1.2.3.
+#
+# The highest version is the latest one. It gets npm's `latest` tag, the "Latest"
+# mark on GitHub and the rolling branch `releases/latest`. A fix to an older line
+# moves none of them: npm gets it under `release-1.2`.
+#
+# It builds and tests the npm package and the .deb once, installs the .deb on the
+# supported distributions, makes the GitHub release with checksums and build
+# provenance, and hands the same tarball to npm.
+#
+# npm publishing uses trusted publishing: npm knows this repository, this file and
+# the `npm` environment, so no token is stored anywhere. The job stages the
+# version, and a maintainer approves it on npmjs.com with their second factor.
+# npm accepts a trusted publisher only for a package that exists, so a maintainer
+# publishes the first version by hand from the release's own tarball.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      latest: ${{ steps.version.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the version, and stop when it is released already
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package.json)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$version is not a version of the form 1.2.3."
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/releases/v$version" ]; then
+            echo "::error::This branch holds $version, which is released from the branch releases/v$version."
+            exit 1
+          fi
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref | ltrimstr("refs/tags/v")')
+          if grep -qxF "$version" <<< "$released"; then
+            echo "::error::v$version is released already. Raise the version first."
+            exit 1
+          fi
+          highest=$(printf '%s\n' "$released" "$version" | sort -V | tail -n 1)
+          latest=false
+          if [ "$highest" = "$version" ]; then latest=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - name: Pack the npm package and the .deb
+        run: |
+          set -euo pipefail
+          mkdir release
+          pnpm pack --pack-destination release
+          pnpm run build:deb
+          cp dist/*.deb release/
+          # The same file under a name that does not change, for a stable download address.
+          cp dist/*.deb release/corpbook.deb
+          (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  install-deb:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    strategy:
+      matrix:
+        image: ['debian:12', 'debian:13', 'ubuntu:24.04', 'ubuntu:26.04']
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+      - name: Install the .deb and run it
+        env:
+          IMAGE: ${{ matrix.image }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          docker run --rm --volume "$PWD:/release:ro" --env VERSION "$IMAGE" sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends /release/corpbook.deb > /dev/null
+            test "$(corpbook --version)" = "$VERSION"
+            corpbook people --json > /dev/null
+          '
+
+  github-release:
+    needs: [build, install-deb]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the tag and the release
+      id-token: write # the provenance signature
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          LATEST: ${{ needs.build.outputs.latest }}
+        run: gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes --latest="$LATEST"
+
+  latest-branch:
+    needs: [build, github-release]
+    if: needs.build.outputs.latest == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # the branch
+    steps:
+      - name: Move releases/latest to this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          branch=heads/releases/latest
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/$branch" --jq '.[].ref')
+          if grep -qxF "refs/$branch" <<< "$existing"; then
+            move=(--method PATCH "repos/$GITHUB_REPOSITORY/git/refs/$branch" -F force=true)
+          else
+            move=(--method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/$branch")
+          fi
+          # GitHub denies a workflow's own token when the move changes a workflow file.
+          if ! gh api "${move[@]}" -f "sha=$GITHUB_SHA" > /dev/null; then
+            echo "::error::Move the branch by hand: git push --force origin v$VERSION^{commit}:refs/$branch"
+            exit 1
+          fi
+
+  npm:
+    needs: [build, github-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: release
+      - name: Stage the version on npm
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          LATEST: ${{ needs.build.outputs.latest }}
+        run: |
+          set -euo pipefail
+          package=@corpbook/cli
+          tarball=$(ls release/*.tgz)
+          tag=latest
+          if [ "$LATEST" != true ]; then tag="release-${VERSION%.*}"; fi
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${package/\//%2f}")
+          if [ "$status" = 404 ]; then
+            echo "::notice title=First version::$package is not on npm yet. Download $(basename "$tarball") from the release and run: npm publish $(basename "$tarball") --access public --tag $tag"
+            exit 0
+          fi
+          # Staged publishing needs a newer npm than the runner's Node.js carries.
+          npm install --global npm@11.15.0
+          npm stage publish "$tarball" --access public --tag "$tag"

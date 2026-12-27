@@ -1,0 +1,10 @@
+Corpbook CLI
+Copyright 2026 Cordillera Labs Ltd.
+
+This product includes software developed by Cordillera Labs Ltd.
+
+LICENCE SCOPE: Apache-2.0 applies to the files of the public Corpbook CLI
+repository: the CLI, and the API contracts it bundles (packages/contracts). It
+does not apply to the hosted Corpbook application, its API implementation or
+infrastructure, or any other material of Cordillera Labs Ltd. This NOTICE and
+the CLI's Apache-2.0 licence grant no licence to those materials.
